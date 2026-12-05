@@ -1,5 +1,7 @@
 #include "matrix.h"
 
+#include "alloc.h"
+
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -17,7 +19,7 @@ NnStatus matrix_init(Matrix *m, size_t rows, size_t cols)
         return NN_ERR_INVALID;
     }
 
-    double *data = calloc(rows * cols, sizeof *data);
+    double *data = nn_calloc(rows * cols, sizeof *data);
     if (data == NULL) {
         return NN_ERR_ALLOC;
     }
