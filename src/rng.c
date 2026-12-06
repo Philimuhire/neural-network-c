@@ -34,3 +34,24 @@ double rng_normal(Rng *rng)
     double u2 = rng_uniform(rng);
     return sqrt(-2.0 * log(u1)) * cos(TWO_PI * u2);
 }
+
+uint32_t rng_below(Rng *rng, uint32_t bound)
+{
+    uint32_t threshold = (0u - bound) % bound;
+    for (;;) {
+        uint32_t r = rng_next_u32(rng);
+        if (r >= threshold) {
+            return r % bound;
+        }
+    }
+}
+
+void rng_shuffle(Rng *rng, size_t *items, size_t n)
+{
+    for (size_t i = n; i > 1; i--) {
+        size_t j = rng_below(rng, (uint32_t)i);
+        size_t tmp = items[i - 1];
+        items[i - 1] = items[j];
+        items[j] = tmp;
+    }
+}
