@@ -46,10 +46,17 @@ static NnStatus layer_init(Layer *layer, size_t in, size_t out, Activation act, 
     if (s != NN_OK) {
         return s;
     }
+    s = matrix_init(&layer->dW, out, in);
+    if (s != NN_OK) {
+        return s;
+    }
     layer->b = nn_calloc(out, sizeof *layer->b);
     layer->z = nn_calloc(out, sizeof *layer->z);
     layer->a = nn_calloc(out, sizeof *layer->a);
-    if (layer->b == NULL || layer->z == NULL || layer->a == NULL) {
+    layer->delta = nn_calloc(out, sizeof *layer->delta);
+    layer->db = nn_calloc(out, sizeof *layer->db);
+    if (layer->b == NULL || layer->z == NULL || layer->a == NULL ||
+        layer->delta == NULL || layer->db == NULL) {
         return NN_ERR_ALLOC;
     }
 
@@ -97,6 +104,9 @@ void nn_free(Network *net)
         free(layer->b);
         free(layer->z);
         free(layer->a);
+        free(layer->delta);
+        matrix_free(&layer->dW);
+        free(layer->db);
     }
     free(net->layers);
     net->layers = NULL;
@@ -126,4 +136,45 @@ const double *nn_forward(Network *net, const double *input)
         x = layer->a;
     }
     return x;
+}
+
+void nn_zero_grad(Network *net)
+{
+    for (size_t l = 0; l < net->num_layers; l++) {
+        Layer *layer = &net->layers[l];
+        for (size_t k = 0; k < layer->dW.rows * layer->dW.cols; k++) {
+            layer->dW.data[k] = 0.0;
+        }
+        for (size_t i = 0; i < layer->out; i++) {
+            layer->db[i] = 0.0;
+        }
+    }
+}
+
+NnStatus nn_backward(Network *net, const double *input, const double *target, Loss loss)
+{
+    Layer *last = &net->layers[net->num_layers - 1];
+    if (!loss_supports(loss, last->act)) {
+        return NN_ERR_INVALID;
+    }
+    loss_output_delta(loss, last->act, last->a, target, last->delta, last->out);
+
+    for (size_t l = net->num_layers; l-- > 0;) {
+        Layer *layer = &net->layers[l];
+        const double *prev_a = l == 0 ? input : net->layers[l - 1].a;
+
+        matrix_add_outer(&layer->dW, layer->delta, prev_a);
+        for (size_t i = 0; i < layer->out; i++) {
+            layer->db[i] += layer->delta[i];
+        }
+
+        if (l > 0) {
+            Layer *prev = &net->layers[l - 1];
+            matrix_matvec_transposed(&layer->W, layer->delta, prev->delta);
+            for (size_t j = 0; j < prev->out; j++) {
+                prev->delta[j] *= activation_derivative_from_output(prev->act, prev->a[j]);
+            }
+        }
+    }
+    return NN_OK;
 }

@@ -168,7 +168,7 @@ static void test_allocation_failure_cleans_up(void)
     const size_t sizes[] = {3, 4, 4, 2};
     const Activation acts[] = {ACT_RELU, ACT_TANH, ACT_SOFTMAX};
     int failures_seen = 0;
-    for (long n = 0; n < 20; n++) {
+    for (long n = 0; n < 30; n++) {
         Network net;
         nn_alloc_fail_after(n);
         NnStatus s = nn_create(&net, sizes, acts, 3, 1u);
@@ -181,7 +181,7 @@ static void test_allocation_failure_cleans_up(void)
         }
         nn_free(&net);
     }
-    CHECK(failures_seen == 13);
+    CHECK(failures_seen == 22);
 }
 
 int main(void)

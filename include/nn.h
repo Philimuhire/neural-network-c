@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "activation.h"
+#include "loss.h"
 #include "matrix.h"
 #include "status.h"
 
@@ -16,6 +17,9 @@ typedef struct {
     double *b;
     double *z;
     double *a;
+    double *delta;
+    Matrix dW;
+    double *db;
 } Layer;
 
 typedef struct {
@@ -32,5 +36,9 @@ size_t nn_input_size(const Network *net);
 size_t nn_output_size(const Network *net);
 
 const double *nn_forward(Network *net, const double *input);
+
+void nn_zero_grad(Network *net);
+/* Must follow nn_forward(net, input). Adds this sample's gradient to dW and db. */
+NnStatus nn_backward(Network *net, const double *input, const double *target, Loss loss);
 
 #endif
