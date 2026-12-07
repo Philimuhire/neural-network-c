@@ -16,10 +16,15 @@ LIB_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(LIB_SRC))
 TESTS   := $(patsubst tests/%.c,$(BUILD)/tests/%,$(wildcard tests/test_*.c))
 NN      := $(BUILD)/nn
 DATAGEN := $(BUILD)/datagen
+BENCH   := $(BUILD)/bench
+DUMP    := $(BUILD)/dump_grads
 
 DATASETS := xor linear moons circles regression spiral
 
-.PHONY: all test sanitize data clean
+VALGRIND := valgrind --quiet --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=all \
+            --track-origins=yes --error-exitcode=1
+
+.PHONY: all test sanitize valgrind validate bench data clean
 
 all: $(NN) $(DATAGEN)
 
@@ -34,6 +39,14 @@ $(DATAGEN): tools/datagen.c $(BUILD)/rng.o
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
+$(BENCH): tools/bench.c $(LIB_OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+$(DUMP): tools/dump_grads.c $(LIB_OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
 $(BUILD)/tests/%: tests/%.c $(LIB_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LIB_OBJ) -o $@ $(LDLIBS)
@@ -45,6 +58,20 @@ test: $(TESTS) $(NN) $(DATAGEN)
 sanitize:
 	$(MAKE) test SAN=1
 
+valgrind: $(TESTS) $(NN) $(DATAGEN)
+	@fail=0; for t in $(TESTS); do $(VALGRIND) ./$$t || fail=1; done; \
+	$(VALGRIND) $(DATAGEN) moons build/vg.csv --n 200 || fail=1; \
+	$(VALGRIND) $(NN) train --data build/vg.csv --loss bce --epochs 5 --save build/vg.txt || fail=1; \
+	$(VALGRIND) $(NN) predict --model build/vg.txt --data build/vg.csv || fail=1; \
+	exit $$fail
+
+validate: $(NN) $(DATAGEN) $(DUMP)
+	.venv/bin/python scripts/validate_torch.py $(BUILD)
+
+bench: $(BENCH)
+	@echo "$$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs) | $$($(CC) --version | head -1) | -O2"
+	@$(BENCH)
+
 data: $(DATAGEN)
 	@mkdir -p data
 	@for d in $(DATASETS); do $(DATAGEN) $$d data/$$d.csv --seed 1 && echo "data/$$d.csv"; done
@@ -52,4 +79,4 @@ data: $(DATAGEN)
 clean:
 	rm -rf build
 
--include $(LIB_OBJ:.o=.d) $(BUILD)/main.d $(DATAGEN).d $(TESTS:=.d)
+-include $(LIB_OBJ:.o=.d) $(BUILD)/main.d $(DATAGEN).d $(BENCH).d $(DUMP).d $(TESTS:=.d)
