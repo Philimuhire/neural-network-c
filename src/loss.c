@@ -1,6 +1,7 @@
 #include "loss.h"
 
 #include <math.h>
+#include <string.h>
 
 #define LOG_FLOOR 1e-15
 
@@ -67,4 +68,22 @@ void loss_output_delta(Loss loss, Activation output_act, const double *a, const 
         }
         break;
     }
+}
+
+static const char *const loss_names[] = {"mse", "bce", "cce"};
+
+const char *loss_name(Loss loss)
+{
+    return loss <= LOSS_CCE ? loss_names[loss] : "?";
+}
+
+bool loss_from_name(const char *name, Loss *out)
+{
+    for (size_t k = 0; k < sizeof loss_names / sizeof loss_names[0]; k++) {
+        if (strcmp(name, loss_names[k]) == 0) {
+            *out = (Loss)k;
+            return true;
+        }
+    }
+    return false;
 }

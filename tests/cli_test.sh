@@ -38,6 +38,21 @@ check "nn rejects zero batch" "! $NN train --data $TMP/moons-a.csv --loss bce --
 check "nn rejects bad hidden list" "! $NN train --data $TMP/moons-a.csv --loss bce --hidden 4,,4"
 check "nn rejects val of 1" "! $NN train --data $TMP/moons-a.csv --loss bce --val 1"
 check "nn rejects missing file" "! $NN train --data $TMP/nope.csv --loss bce"
+check "nn rejects momentum of 1" "! $NN train --data $TMP/moons-a.csv --loss bce --momentum 1"
+check "nn rejects negative l2" "! $NN train --data $TMP/moons-a.csv --loss bce --l2 -0.1"
+
+$NN train --data "$TMP/moons-a.csv" --loss bce --hidden 8 --epochs 30 --val 0 --momentum 0.9 \
+    --l2 0.0001 --print-every 30 --save "$TMP/model.txt" > "$TMP/train.txt" 2>&1
+train_loss=$(grep '^Epoch' "$TMP/train.txt" | tail -1 | sed 's/.*Loss: \([0-9.]*\).*/\1/')
+check "nn saves a model" "test -s $TMP/model.txt"
+check "predict reproduces the final training loss" "$NN predict --model $TMP/model.txt --data $TMP/moons-a.csv | grep -q 'Loss (bce): $train_loss'"
+check "predict writes one row per sample" "$NN predict --model $TMP/model.txt --data $TMP/moons-a.csv --out $TMP/p.csv && test \$(wc -l < $TMP/p.csv) -eq 301"
+check "predict rejects data of the wrong shape" "! $NN predict --model $TMP/model.txt --data $TMP/spiral-a.csv"
+check "predict rejects a missing model" "! $NN predict --model $TMP/nope.txt --data $TMP/moons-a.csv"
+head -c 100 "$TMP/model.txt" > "$TMP/cut.txt"
+check "predict rejects a truncated model" "! $NN predict --model $TMP/cut.txt --data $TMP/moons-a.csv"
+check "predict needs --model" "! $NN predict --data $TMP/moons-a.csv"
+
 printf 'x0,y0\n1,2\noops\n' > "$TMP/bad.csv"
 check "nn reports malformed line" "$NN train --data $TMP/bad.csv --loss mse 2>&1 | grep -q 'bad.csv:3'"
 

@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "dataset.h"
+#include "model_io.h"
 #include "nn.h"
 #include "train.h"
 
@@ -17,6 +18,9 @@ typedef struct {
     const char *data_path;
     const char *history_path;
     const char *grid_path;
+    const char *save_path;
+    const char *model_path;
+    const char *out_path;
     size_t hidden[MAX_HIDDEN];
     size_t num_hidden;
     Activation hidden_act;
@@ -25,6 +29,8 @@ typedef struct {
     size_t epochs;
     size_t batch_size;
     double learning_rate;
+    double momentum;
+    double l2;
     double val_fraction;
     unsigned long long seed;
     size_t print_every;
@@ -41,13 +47,17 @@ static int usage(void)
 {
     fprintf(stderr,
             "usage: nn train --data FILE --loss mse|bce|cce [options]\n"
+            "       nn predict --model FILE --data FILE [--out FILE]\n"
+            "train options:\n"
             "  --hidden 16,16     hidden layer sizes, or 'none'   (default 16)\n"
             "  --act tanh         relu|tanh|sigmoid for hidden layers (default tanh)\n"
             "  --epochs 1000      --batch 32      --lr 0.1\n"
+            "  --momentum 0       in [0, 1)       --l2 0     weight decay on weights\n"
             "  --val 0.2          validation fraction, 0 to disable\n"
             "  --seed 1           --print-every 100\n"
             "  --history FILE     per-epoch CSV of losses and accuracies\n"
-            "  --grid FILE        model predictions over the input space (1 or 2 inputs)\n");
+            "  --grid FILE        model predictions over the input space (1 or 2 inputs)\n"
+            "  --save FILE        write the trained model\n");
     return 1;
 }
 
@@ -120,20 +130,6 @@ static bool parse_activation(const char *s, Activation *out)
     return true;
 }
 
-static bool parse_loss(const char *s, Loss *out)
-{
-    if (strcmp(s, "mse") == 0) {
-        *out = LOSS_MSE;
-    } else if (strcmp(s, "bce") == 0) {
-        *out = LOSS_BCE;
-    } else if (strcmp(s, "cce") == 0) {
-        *out = LOSS_CCE;
-    } else {
-        return false;
-    }
-    return true;
-}
-
 static bool parse_options(int argc, char **argv, Options *o)
 {
     *o = (Options){.hidden = {16}, .num_hidden = 1, .hidden_act = ACT_TANH, .epochs = 1000,
@@ -154,18 +150,31 @@ static bool parse_options(int argc, char **argv, Options *o)
         } else if (strcmp(key, "--grid") == 0) {
             o->grid_path = val;
             ok = true;
+        } else if (strcmp(key, "--save") == 0) {
+            o->save_path = val;
+            ok = true;
+        } else if (strcmp(key, "--model") == 0) {
+            o->model_path = val;
+            ok = true;
+        } else if (strcmp(key, "--out") == 0) {
+            o->out_path = val;
+            ok = true;
         } else if (strcmp(key, "--hidden") == 0) {
             ok = parse_hidden(val, o);
         } else if (strcmp(key, "--act") == 0) {
             ok = parse_activation(val, &o->hidden_act);
         } else if (strcmp(key, "--loss") == 0) {
-            ok = o->loss_given = parse_loss(val, &o->loss);
+            ok = o->loss_given = loss_from_name(val, &o->loss);
         } else if (strcmp(key, "--epochs") == 0) {
             ok = parse_size(val, &o->epochs);
         } else if (strcmp(key, "--batch") == 0) {
             ok = parse_size(val, &o->batch_size);
         } else if (strcmp(key, "--lr") == 0) {
             ok = parse_double(val, &o->learning_rate);
+        } else if (strcmp(key, "--momentum") == 0) {
+            ok = parse_double(val, &o->momentum) && o->momentum >= 0.0 && o->momentum < 1.0;
+        } else if (strcmp(key, "--l2") == 0) {
+            ok = parse_double(val, &o->l2) && o->l2 >= 0.0;
         } else if (strcmp(key, "--val") == 0) {
             ok = parse_double(val, &o->val_fraction) && o->val_fraction >= 0.0 &&
                  o->val_fraction < 1.0;
@@ -182,10 +191,6 @@ static bool parse_options(int argc, char **argv, Options *o)
             fprintf(stderr, "nn: bad value for %s: '%s'\n", key, val);
             return false;
         }
-    }
-    if (o->data_path == NULL || !o->loss_given) {
-        fprintf(stderr, "nn: --data and --loss are required\n");
-        return false;
     }
     return true;
 }
@@ -366,8 +371,8 @@ static int run_train(const Options *o)
         fprintf(progress.history, "epoch,train_loss,train_accuracy,val_loss,val_accuracy\n");
     }
 
-    TrainConfig cfg = {o->epochs, o->batch_size, o->learning_rate, o->loss, o->seed + 2u,
-                       on_epoch, &progress};
+    TrainConfig cfg = {o->epochs, o->batch_size, {o->learning_rate, o->momentum, o->l2},
+                       o->loss, o->seed + 2u, on_epoch, &progress};
     clock_t start = clock();
     s = train(&net, &cfg, &tr, has_val ? &va : NULL);
     double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
@@ -383,6 +388,14 @@ static int run_train(const Options *o)
     if (o->grid_path != NULL && !write_grid(o->grid_path, &net, has_val ? &all : &tr)) {
         rc = 2;
     }
+    if (o->save_path != NULL) {
+        s = model_save(&net, o->loss, o->save_path);
+        if (s != NN_OK) {
+            rc = fail(o->save_path, s);
+        } else {
+            printf("Saved model to %s\n", o->save_path);
+        }
+    }
 
 cleanup_net:
     nn_free(&net);
@@ -395,14 +408,97 @@ cleanup_data:
     return rc;
 }
 
+static bool write_predictions(const char *path, Network *net, const Dataset *ds)
+{
+    FILE *f = fopen(path, "w");
+    if (f == NULL) {
+        perror(path);
+        return false;
+    }
+    for (size_t i = 0; i < ds->num_inputs; i++) {
+        fprintf(f, "x%zu,", i);
+    }
+    for (size_t i = 0; i < ds->num_outputs; i++) {
+        fprintf(f, "p%zu%c", i, i + 1 < ds->num_outputs ? ',' : '\n');
+    }
+    for (size_t k = 0; k < ds->num_samples; k++) {
+        const double *x = dataset_input(ds, k);
+        write_prediction(f, x, ds->num_inputs, nn_forward(net, x), ds->num_outputs);
+    }
+    return fclose(f) == 0;
+}
+
+static int run_predict(const Options *o)
+{
+    Network net;
+    Loss loss;
+    NnStatus s = model_load(&net, &loss, o->model_path);
+    if (s != NN_OK) {
+        return fail(o->model_path, s);
+    }
+    Dataset ds;
+    size_t bad_line;
+    s = dataset_load_csv(&ds, o->data_path, &bad_line);
+    if (s != NN_OK) {
+        nn_free(&net);
+        if (s == NN_ERR_FORMAT) {
+            fprintf(stderr, "nn: %s:%zu: malformed CSV line\n", o->data_path, bad_line);
+            return 2;
+        }
+        return fail(o->data_path, s);
+    }
+
+    int rc = 0;
+    if (ds.num_inputs != nn_input_size(&net) || ds.num_outputs != nn_output_size(&net)) {
+        fprintf(stderr, "nn: model expects %zu inputs and %zu outputs, data has %zu and %zu\n",
+                nn_input_size(&net), nn_output_size(&net), ds.num_inputs, ds.num_outputs);
+        rc = 2;
+    } else {
+        double loss_value_out, accuracy;
+        s = evaluate(&net, loss, &ds, &loss_value_out, &accuracy);
+        if (s != NN_OK) {
+            rc = fail("evaluate", s);
+        } else {
+            printf("Samples: %zu | Loss (%s): %.4f", ds.num_samples, loss_name(loss),
+                   loss_value_out);
+            if (loss == LOSS_MSE) {
+                printf(" | RMSE: %.4f", sqrt(loss_value_out));
+            } else if (!isnan(accuracy)) {
+                printf(" | Accuracy: %5.1f%%", 100.0 * accuracy);
+            }
+            printf("\n");
+        }
+        if (rc == 0 && o->out_path != NULL && !write_predictions(o->out_path, &net, &ds)) {
+            rc = 2;
+        }
+    }
+    dataset_free(&ds);
+    nn_free(&net);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2 || strcmp(argv[1], "train") != 0) {
+    if (argc < 2) {
         return usage();
     }
     Options o;
     if (!parse_options(argc, argv, &o)) {
         return usage();
     }
-    return run_train(&o);
+    if (strcmp(argv[1], "train") == 0) {
+        if (o.data_path == NULL || !o.loss_given) {
+            fprintf(stderr, "nn: train needs --data and --loss\n");
+            return usage();
+        }
+        return run_train(&o);
+    }
+    if (strcmp(argv[1], "predict") == 0) {
+        if (o.data_path == NULL || o.model_path == NULL) {
+            fprintf(stderr, "nn: predict needs --model and --data\n");
+            return usage();
+        }
+        return run_predict(&o);
+    }
+    return usage();
 }

@@ -74,25 +74,12 @@ static void record_epoch(const EpochStats *stats, void *context)
     r->calls++;
 }
 
-static void test_sgd_step_by_hand(void)
-{
-    Network net = make_net((size_t[]){1, 1}, (Activation[]){ACT_LINEAR}, 1, 1u);
-    net.layers[0].W.data[0] = 2.0;
-    net.layers[0].b[0] = 1.0;
-    net.layers[0].dW.data[0] = 4.0;
-    net.layers[0].db[0] = -2.0;
-    sgd_step(&net, 0.1, 2);
-    CHECK_NEAR(net.layers[0].W.data[0], 1.8, 1e-15);
-    CHECK_NEAR(net.layers[0].b[0], 1.1, 1e-15);
-    nn_free(&net);
-}
-
 static void test_linear_regression_recovers_coefficients(void)
 {
     Dataset ds = make_linear_regression(200, 21u);
     Network net = make_net((size_t[]){2, 1}, (Activation[]){ACT_LINEAR}, 1, 2u);
     Recorder rec = {0, 0.0, true, {0}};
-    TrainConfig cfg = {500, 200, 0.1, LOSS_MSE, 3u, record_epoch, &rec};
+    TrainConfig cfg = {500, 200, {0.1, 0.0, 0.0}, LOSS_MSE, 3u, record_epoch, &rec};
 
     CHECK(train(&net, &cfg, &ds, NULL) == NN_OK);
     CHECK(rec.calls == 500);
@@ -109,7 +96,7 @@ static void test_minibatch_regression_converges(void)
 {
     Dataset ds = make_linear_regression(200, 22u);
     Network net = make_net((size_t[]){2, 1}, (Activation[]){ACT_LINEAR}, 1, 4u);
-    TrainConfig cfg = {100, 16, 0.05, LOSS_MSE, 5u, NULL, NULL};
+    TrainConfig cfg = {100, 16, {0.05, 0.0, 0.0}, LOSS_MSE, 5u, NULL, NULL};
 
     CHECK(train(&net, &cfg, &ds, NULL) == NN_OK);
     CHECK_NEAR(net.layers[0].W.data[0], 3.0, 1e-6);
@@ -126,7 +113,7 @@ static void test_xor_is_learned_for_many_seeds(void)
     for (uint64_t seed = 1; seed <= 20; seed++) {
         Network net = make_net((size_t[]){2, 4, 1}, (Activation[]){ACT_TANH, ACT_SIGMOID}, 2,
                                seed);
-        TrainConfig cfg = {2000, 4, 0.5, LOSS_BCE, seed, NULL, NULL};
+        TrainConfig cfg = {2000, 4, {0.5, 0.0, 0.0}, LOSS_BCE, seed, NULL, NULL};
         CHECK(train(&net, &cfg, &ds, NULL) == NN_OK);
         double loss, acc;
         CHECK(evaluate(&net, LOSS_BCE, &ds, &loss, &acc) == NN_OK);
@@ -147,7 +134,7 @@ static void test_softmax_classifier_generalizes(void)
     CHECK(dataset_split(&all, 0.2, 32u, &tr, &va) == NN_OK);
     Network net = make_net((size_t[]){2, 8, 3}, (Activation[]){ACT_RELU, ACT_SOFTMAX}, 2, 33u);
     Recorder rec = {0, 0.0, true, {0}};
-    TrainConfig cfg = {100, 16, 0.1, LOSS_CCE, 34u, record_epoch, &rec};
+    TrainConfig cfg = {100, 16, {0.1, 0.0, 0.0}, LOSS_CCE, 34u, record_epoch, &rec};
 
     CHECK(train(&net, &cfg, &tr, &va) == NN_OK);
     printf("  three blobs: train acc %.3f, val acc %.3f, val loss %.4f\n",
@@ -185,7 +172,7 @@ static void test_repeated_training_is_identical(void)
     Dataset ds = make_three_blobs(60, 41u);
     const size_t sizes[] = {2, 5, 3};
     const Activation acts[] = {ACT_TANH, ACT_SOFTMAX};
-    TrainConfig cfg = {20, 7, 0.1, LOSS_CCE, 42u, NULL, NULL};
+    TrainConfig cfg = {20, 7, {0.1, 0.0, 0.0}, LOSS_CCE, 42u, NULL, NULL};
     Network a = make_net(sizes, acts, 2, 43u);
     Network b = make_net(sizes, acts, 2, 43u);
     CHECK(train(&a, &cfg, &ds, NULL) == NN_OK);
@@ -213,15 +200,19 @@ static void test_last_partial_batch_is_averaged_over_its_size(void)
     Network trained = make_net(sizes, acts, 1, 61u);
     Network manual = make_net(sizes, acts, 1, 61u);
 
-    TrainConfig cfg = {1, 2, 0.05, LOSS_MSE, 62u, NULL, NULL};
+    TrainConfig cfg = {1, 2, {0.05, 0.0, 0.0}, LOSS_MSE, 62u, NULL, NULL};
     CHECK(train(&trained, &cfg, &ds, NULL) == NN_OK);
 
+    Optimizer opt;
+    OptimizerConfig plain = {0.05, 0.0, 0.0};
+    CHECK(optimizer_init(&opt, &manual, &plain) == NN_OK);
     for (int step = 0; step < 2; step++) {
         nn_zero_grad(&manual);
         nn_forward(&manual, dataset_input(&ds, 0));
         nn_backward(&manual, dataset_input(&ds, 0), dataset_target(&ds, 0), LOSS_MSE);
-        sgd_step(&manual, 0.05, 1);
+        optimizer_step(&opt, &manual, 1);
     }
+    optimizer_free(&opt);
     CHECK_NEAR(trained.layers[0].W.data[0], manual.layers[0].W.data[0], 1e-15);
     CHECK_NEAR(trained.layers[0].b[0], manual.layers[0].b[0], 1e-15);
     nn_free(&trained);
@@ -236,7 +227,7 @@ static void test_shuffle_seed_changes_training_path(void)
     const Activation acts[] = {ACT_TANH, ACT_SOFTMAX};
     Network a = make_net(sizes, acts, 2, 72u);
     Network b = make_net(sizes, acts, 2, 72u);
-    TrainConfig cfg_a = {3, 1, 0.1, LOSS_CCE, 73u, NULL, NULL};
+    TrainConfig cfg_a = {3, 1, {0.1, 0.0, 0.0}, LOSS_CCE, 73u, NULL, NULL};
     TrainConfig cfg_b = cfg_a;
     cfg_b.seed = 74u;
     CHECK(train(&a, &cfg_a, &ds, NULL) == NN_OK);
@@ -251,18 +242,18 @@ static void test_invalid_training_setups(void)
 {
     Dataset ds = make_xor();
     Network net = make_net((size_t[]){2, 3, 1}, (Activation[]){ACT_TANH, ACT_SIGMOID}, 2, 1u);
-    TrainConfig good = {10, 2, 0.1, LOSS_BCE, 1u, NULL, NULL};
+    TrainConfig good = {10, 2, {0.1, 0.0, 0.0}, LOSS_BCE, 1u, NULL, NULL};
     TrainConfig bad;
 
     bad = good; bad.epochs = 0;
     CHECK(train(&net, &bad, &ds, NULL) == NN_ERR_INVALID);
     bad = good; bad.batch_size = 0;
     CHECK(train(&net, &bad, &ds, NULL) == NN_ERR_INVALID);
-    bad = good; bad.learning_rate = 0.0;
+    bad = good; bad.optimizer.learning_rate = 0.0;
     CHECK(train(&net, &bad, &ds, NULL) == NN_ERR_INVALID);
-    bad = good; bad.learning_rate = NAN;
+    bad = good; bad.optimizer.learning_rate = NAN;
     CHECK(train(&net, &bad, &ds, NULL) == NN_ERR_INVALID);
-    bad = good; bad.learning_rate = INFINITY;
+    bad = good; bad.optimizer.learning_rate = INFINITY;
     CHECK(train(&net, &bad, &ds, NULL) == NN_ERR_INVALID);
     bad = good; bad.loss = LOSS_CCE;
     CHECK(train(&net, &bad, &ds, NULL) == NN_ERR_INVALID);
@@ -290,7 +281,7 @@ static void test_divergence_is_reported(void)
     Dataset ds = make_linear_regression(50, 51u);
     Network net = make_net((size_t[]){2, 1}, (Activation[]){ACT_LINEAR}, 1, 52u);
     Recorder rec = {0, 0.0, true, {0}};
-    TrainConfig cfg = {1000, 50, 10.0, LOSS_MSE, 53u, record_epoch, &rec};
+    TrainConfig cfg = {1000, 50, {10.0, 0.0, 0.0}, LOSS_MSE, 53u, record_epoch, &rec};
     CHECK(train(&net, &cfg, &ds, NULL) == NN_ERR_DIVERGED);
     CHECK(rec.calls < 1000);
     printf("  lr=10 diverged after %zu epochs\n", rec.calls);
@@ -300,7 +291,6 @@ static void test_divergence_is_reported(void)
 
 int main(void)
 {
-    test_sgd_step_by_hand();
     test_linear_regression_recovers_coefficients();
     test_minibatch_regression_converges();
     test_xor_is_learned_for_many_seeds();

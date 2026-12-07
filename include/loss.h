@@ -13,6 +13,8 @@ typedef enum {
 } Loss;
 
 bool loss_supports(Loss loss, Activation output_act);
+const char *loss_name(Loss loss);
+bool loss_from_name(const char *name, Loss *out);
 double loss_value(Loss loss, const double *a, const double *y, size_t n);
 void loss_output_delta(Loss loss, Activation output_act, const double *a, const double *y,
                        double *delta, size_t n);

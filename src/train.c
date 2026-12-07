@@ -79,10 +79,7 @@ static NnStatus check_config(const TrainConfig *cfg)
     if (cfg->epochs == 0 || cfg->batch_size == 0) {
         return NN_ERR_INVALID;
     }
-    if (!(cfg->learning_rate > 0.0) || !isfinite(cfg->learning_rate)) {
-        return NN_ERR_INVALID;
-    }
-    return NN_OK;
+    return optimizer_config_is_valid(&cfg->optimizer) ? NN_OK : NN_ERR_INVALID;
 }
 
 NnStatus train(Network *net, const TrainConfig *cfg, const Dataset *train_set,
@@ -100,8 +97,14 @@ NnStatus train(Network *net, const TrainConfig *cfg, const Dataset *train_set,
     }
 
     size_t n = train_set->num_samples;
+    Optimizer opt;
+    s = optimizer_init(&opt, net, &cfg->optimizer);
+    if (s != NN_OK) {
+        return s;
+    }
     size_t *order = nn_calloc(n, sizeof *order);
     if (order == NULL) {
+        optimizer_free(&opt);
         return NN_ERR_ALLOC;
     }
     for (size_t i = 0; i < n; i++) {
@@ -120,7 +123,7 @@ NnStatus train(Network *net, const TrainConfig *cfg, const Dataset *train_set,
                 nn_forward(net, x);
                 nn_backward(net, x, dataset_target(train_set, order[k]), cfg->loss);
             }
-            sgd_step(net, cfg->learning_rate, end - start);
+            optimizer_step(&opt, net, end - start);
         }
 
         EpochStats stats = {epoch, NAN, NAN, NAN, NAN};
@@ -137,5 +140,6 @@ NnStatus train(Network *net, const TrainConfig *cfg, const Dataset *train_set,
         }
     }
     free(order);
+    optimizer_free(&opt);
     return s;
 }

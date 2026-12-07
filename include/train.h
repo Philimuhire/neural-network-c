@@ -7,6 +7,7 @@
 #include "dataset.h"
 #include "loss.h"
 #include "nn.h"
+#include "optimizer.h"
 #include "status.h"
 
 typedef struct {
@@ -22,7 +23,7 @@ typedef void (*EpochCallback)(const EpochStats *stats, void *context);
 typedef struct {
     size_t epochs;
     size_t batch_size;
-    double learning_rate;
+    OptimizerConfig optimizer;
     Loss loss;
     uint64_t seed;
     EpochCallback on_epoch;

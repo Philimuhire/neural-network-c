@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <string.h>
 
 bool activation_is_valid(Activation act)
 {
@@ -88,4 +89,22 @@ double activation_derivative_from_output(Activation act, double a)
     }
     assert(0 && "softmax has no element-wise derivative");
     return 0.0;
+}
+
+static const char *const activation_names[] = {"linear", "sigmoid", "tanh", "relu", "softmax"};
+
+const char *activation_name(Activation act)
+{
+    return activation_is_valid(act) ? activation_names[act] : "?";
+}
+
+bool activation_from_name(const char *name, Activation *out)
+{
+    for (size_t k = 0; k < sizeof activation_names / sizeof activation_names[0]; k++) {
+        if (strcmp(name, activation_names[k]) == 0) {
+            *out = (Activation)k;
+            return true;
+        }
+    }
+    return false;
 }
